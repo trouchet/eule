@@ -392,14 +392,15 @@ class TestUnifiedEuler:
         
         assert not e.use_clustering
     
-    def test_auto_clustering_large(self):
-        """Test auto-clustering enabled for large sets"""
+    def test_no_auto_clustering_large(self):
+        """Clustering is opt-in: it never changes the diagram, so it is not automatic"""
         from eule import Euler
-        
+
         sets = {f'S{i}': [i, i+1, i+2] for i in range(35)}
-        e = Euler(sets)  # use_clustering=None (auto)
-        
-        assert e.use_clustering
+        e = Euler(sets)  # use_clustering=None
+
+        assert not e.use_clustering
+        assert e.esets == Euler(sets, use_clustering=True).esets
     
     def test_getitem_single_key(self):
         """Test accessing single set"""

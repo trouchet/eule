@@ -21,6 +21,150 @@ from .validators import validate_euler_generator_input
 from .adaptation import adapt_sets
 
 
+# ------------------------------------------------------------------------------
+# Exact region computation
+# ------------------------------------------------------------------------------
+# The Euler region of an element is the exact set of input sets that contain it.
+# For discrete sets (built-in adapters) this is computed directly: one pass over
+# the memberships, grouping elements by their key signature — O(total memberships),
+# independent of how many set combinations exist. Sets that cannot enumerate their
+# elements (intervals, geometries, ...) fall back to the recursive algorithm, run
+# independently on each connected component of the overlap graph: sets in different
+# components share nothing, so their regions never mix and the split is exact.
+
+def _is_discrete(adapted: Dict) -> bool:
+    """True when every set is a built-in adapter (finite, hashable elements)."""
+    from .adapters import ListAdapter, SetAdapter
+    return all(type(value) in (ListAdapter, SetAdapter) for value in adapted.values())
+
+
+def _discrete_regions(adapted: Dict) -> List:
+    """Exact Euler regions of discrete sets, as (sorted key tuple, adapter) pairs.
+
+    Output matches the recursive algorithm: a region's value has the type of, and
+    keeps the element order of, the last set (in input order) among its keys.
+    """
+    keys = [key for key, value in adapted.items() if value]
+
+    # Owner of each element: the last set, in input order, that contains it
+    owner_position = {}
+    owner_key = {}
+    for key in reversed(keys):
+        for position, element in enumerate(adapted[key]):
+            if element not in owner_key:
+                owner_key[element] = key
+                owner_position[element] = position
+
+    # Signatures built in sorted key order, so each one is already a sorted tuple
+    signatures = defaultdict(list)
+    for key in sorted(keys):
+        for element in adapted[key]:
+            signatures[element].append(key)
+
+    regions = defaultdict(list)
+    for element, signature in signatures.items():
+        regions[tuple(signature)].append(element)
+
+    result = []
+    for signature, elements in regions.items():
+        elements.sort(key=owner_position.__getitem__)
+        adapter_type = type(adapted[owner_key[elements[0]]])
+        result.append((signature, adapter_type._from_unique(elements)))
+    return result
+
+
+def _may_intersect(set_a, set_b) -> bool:
+    """False only when the two sets are provably disjoint.
+
+    Mixed types may not support each other's intersection (e.g. an IntervalSet
+    with a list): try both directions and, if neither works, assume they meet.
+    Assuming an overlap is always safe; it only keeps the sets in one component.
+    """
+    for first, second in ((set_a, set_b), (set_b, set_a)):
+        try:
+            return bool(first.intersection(second))
+        except Exception:  # noqa: BLE001, S112 - any failure means "undecidable"
+            continue
+    return True
+
+
+def _connected_components(adapted: Dict) -> List[List]:
+    """Groups of keys whose sets are connected by (possible) intersections."""
+    keys = [key for key, value in adapted.items() if value]
+    parent = {key: key for key in keys}
+
+    def find(key):
+        while parent[key] != key:
+            parent[key] = parent[parent[key]]
+            key = parent[key]
+        return key
+
+    for i, key_i in enumerate(keys):
+        for key_j in keys[i + 1:]:
+            root_i, root_j = find(key_i), find(key_j)
+            if root_i != root_j and _may_intersect(adapted[key_i], adapted[key_j]):
+                parent[root_j] = root_i
+
+    components = defaultdict(list)
+    for key in keys:
+        components[find(key)].append(key)
+    return list(components.values())
+
+
+def _component_regions(component_sets: Dict) -> List:
+    """Recursive algorithm on one connected component (also a Pool worker)."""
+    return list(_euler_generator_internal(component_sets, _skip_adaptation=True))
+
+
+def _exact_regions(adapted: Dict, parallel: bool = False) -> List:
+    """Exact Euler regions of adapted sets, as (sorted key tuple, SetLike) pairs."""
+    if _is_discrete(adapted):
+        return _discrete_regions(adapted)
+
+    components = [
+        {key: adapted[key] for key in component}
+        for component in _connected_components(adapted)
+    ]
+    if parallel and len(components) > 1:
+        with Pool() as pool:
+            parts = pool.map(_component_regions, components)
+    else:
+        parts = [_component_regions(component) for component in components]
+    return [region for part in parts for region in part]
+
+
+def _snapshot(sets):
+    """Copy of the input that later changes to it cannot reach.
+
+    Built-in containers get a new container of the same type (their elements are
+    hashable, hence effectively immutable); anything else is deep-copied.
+    """
+    def copy_value(value):
+        if type(value) in (list, tuple, set, frozenset):
+            return type(value)(value)
+        return deepcopy(value)
+
+    if isinstance(sets, dict):
+        return {key: copy_value(value) for key, value in sets.items()}
+    if isinstance(sets, list):
+        return [copy_value(value) for value in sets]
+    return deepcopy(sets)
+
+
+def _warn_on_duplicates(sets: SetsType) -> None:
+    """Warn when a built-in sequence has repeated elements (they count once)."""
+    if not isinstance(sets, dict):
+        return
+    for values in sets.values():
+        if isinstance(values, (list, tuple)):
+            try:
+                if len(set(values)) != len(values):
+                    warn('Each array MUST NOT have duplicates')
+                    return
+            except TypeError:
+                pass
+
+
 def _euler_generator_internal(
     sets: SetsType,
     _skip_adaptation: bool = False
@@ -50,8 +194,7 @@ def _euler_generator_internal(
     # Only a set
     if len(set_keys) == 1:
         comb_key = set_keys[0]
-        comb_elements = list(sets_.values())[0]
-        yield ((comb_key, ), comb_elements)
+        yield ((comb_key, ), sets_[comb_key])
     # Traverse the combination lattice
     for set_key in set_keys:
         other_keys = [k for k in set_keys if k != set_key]
@@ -122,26 +265,10 @@ def euler_generator(
     :rtype: tuple
     """
     from .adaptation import unwrap_result
-    from .utils import sequence_to_set, uniq
-    from .validators import validate_euler_generator_input
-    from warnings import warn
-    
+
     # Validate BEFORE adaptation to preserve warning behavior
-    if isinstance(sets, dict):
-        is_unique_set_arr = []
-        for values in sets.values():
-            # Only check built-in types
-            if isinstance(values, (list, tuple)):
-                try:
-                    is_unique_set_arr.append(len(sequence_to_set(values)) == len(values))
-                except (TypeError, AttributeError):
-                    is_unique_set_arr.append(True)
-            else:
-                is_unique_set_arr.append(True)
-        
-        if is_unique_set_arr and not all(is_unique_set_arr):
-            warn('Each array MUST NOT have duplicates')
-    
+    _warn_on_duplicates(sets)
+
     # Now use internal generator which handles adaptation
     for key_tuple, value in _euler_generator_internal(sets):
         unwrapped_value = unwrap_result({0: value})[0]
@@ -244,18 +371,23 @@ def euler_func(sets: SetsType):
     :rtype: dict
     """
     from .adaptation import unwrap_result
-    result = dict(euler_generator(sets))
-    # Unwrap SetLike objects back to native types for backward compatibility
-    return unwrap_result(result)
+    return unwrap_result(dict(_euler_regions(sets)))
+
+
+def _euler_regions(sets: SetsType, parallel: bool = False) -> List:
+    """Exact regions of raw input sets (validation, warnings and adaptation)."""
+    _warn_on_duplicates(sets)
+    return _exact_regions(adapt_sets(sets), parallel=parallel)
 
 def euler(sets: SetsType, use_clustering: Optional[bool] = None, **kwargs) -> Dict:
     """
     Compute Euler diagram (original function interface).
-    Optionally uses clustering for large set systems.
-    
+
+    The diagram is always exact. Clustering only adds analysis (see Euler).
+
     Args:
         sets: Dictionary or list of sets
-        use_clustering: If True, use clustering. If None, auto-decide
+        use_clustering: If True, also cluster the sets (analysis only)
         **kwargs: Clustering parameters
     
     Returns:
@@ -312,11 +444,16 @@ class Euler:
         
         Args:
             sets: Dictionary or list of sets
-            use_clustering: If True, use graph-based clustering. 
-                          If None, auto-decide based on set count (>30 sets)
+            use_clustering: If True, also cluster the sets with a graph method and
+                          expose the result for analysis (clustering, metrics,
+                          bridge sets, per-cluster local diagrams). The diagram
+                          itself (esets) is always exact and never depends on it.
+                          None (default) means False.
             method: Clustering method ('leiden', 'spectral', 'hierarchical')
             allow_overlap: If True, allow overlapping clusters (sets in multiple clusters)
-            parallel: Use parallel computation. If None, auto-decide based on cluster count
+            parallel: Compute independent components (non-discrete sets) and
+                      per-cluster local diagrams in parallel. If None,
+                      auto-decide based on cluster count
             **kwargs: Additional clustering parameters:
                 - resolution: float (leiden, default 0.8)
                 - overlap_threshold: float (default 0.18)
@@ -325,21 +462,20 @@ class Euler:
                 - min_cluster_size: int (default 3)
         """
         # Store original sets
-        self.sets = deepcopy(sets)
+        self.sets = _snapshot(sets)
     
-        # Auto-decide clustering - validate input type first
+        # Validate input type first
         try:
-            n_sets = len(sets)
+            len(sets)
         except TypeError:
             raise TypeError(
                 'Ill-conditioned input.'
                 'It must be either a dict or array of arrays object!'
             )
 
-        if use_clustering is None:
-            use_clustering = n_sets > 30
-        
-        self.use_clustering = use_clustering
+        # Clustering never changes the diagram, so it is opt-in: splitting sets that
+        # share elements into separate clusters cannot yield exact regions.
+        self.use_clustering = bool(use_clustering)
         self.method = method
         self.allow_overlap = allow_overlap
         self.kwargs = kwargs
@@ -351,14 +487,15 @@ class Euler:
         self.overlapping_clustering = None
         self.membership_strengths = None
         
-        # Compute Euler diagram
-        if use_clustering:
+        # Compute Euler diagram (always exact)
+        from .adaptation import unwrap_result
+        self.esets = unwrap_result(dict(_euler_regions(sets, parallel=bool(parallel))))
+
+        if self.use_clustering:
             self._compute_with_clustering(parallel)
-        else:
-            self.esets = euler_func(sets)
     
     def _compute_with_clustering(self, parallel: Optional[bool] = None):
-        """Compute Euler diagram using clustering approach"""
+        """Cluster the sets and compute each cluster's local diagram (analysis only)"""
         from .clustering import (SetOverlapGraph, LeidenClustering, 
                                 HierarchicalClustering, SpectralBisection,
                                 OverlappingClustering, compute_cluster_metrics,
@@ -403,14 +540,12 @@ class Euler:
         # Compute metrics
         self.metrics = compute_cluster_metrics(self.sets, self.clustering)
         
-        # Compute Euler diagrams per cluster
+        # Local diagram of each cluster: regions ignoring sets outside the cluster.
+        # Not merged into esets: elements shared across clusters would be misplaced.
         self._compute_cluster_diagrams(parallel)
-        
-        # Merge into single esets
-        self._merge_cluster_diagrams()
 
     def _compute_cluster_diagrams(self, parallel: Optional[bool] = None):
-        """Compute Euler diagram for each cluster"""
+        """Compute the local Euler diagram of each cluster"""
         from multiprocessing import Pool
         
         # Get cluster sets
@@ -451,19 +586,6 @@ class Euler:
                 cluster_sets[cluster_id][key] = self.sets[key]
             return dict(cluster_sets)
     
-    def _merge_cluster_diagrams(self):
-        """Merge cluster diagrams into single esets dict"""
-        # For now, flatten with cluster prefix to avoid collisions
-        self.esets = {}
-        for cluster_id, diagram in self.cluster_diagrams.items():
-            for key_tuple, elements in diagram.items():
-                # Use original key if no collision, otherwise prefix
-                if key_tuple not in self.esets:
-                    self.esets[key_tuple] = elements
-                else:
-                    # Collision - use cluster prefix
-                    self.esets[(cluster_id, key_tuple)] = elements
-
     def __getitem__(self, keys: KeyType):
         """
         Get the elements from the sets associated with the specified keys.

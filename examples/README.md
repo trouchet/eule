@@ -9,7 +9,7 @@ This directory contains examples demonstrating how to use the `eule` library for
 
 ## 🔬 Advanced Library Features
 
-- **[clustering.py](clustering.py)**: Handle large datasets (>30 sets) using the Leiden clustering algorithm.
+- **[clustering.py](clustering.py)**: Find groups of related sets (Leiden clustering), the sets bridging them, and each group's local diagram.
 - **[intervals.py](intervals.py)**: Native integration with `interval-sets` for continuous range analysis.
 - **[spatial.py](spatial.py)**: **Multi-dimensional** analyis using 2D/3D `BoxSet` objects to find overlapping spatial zones.
 
@@ -44,7 +44,7 @@ These scripts use `matplotlib` to visually demonstrate the Euler diagram outputs
 | Problem Type            | Example Script                  |
 | ----------------------- | ------------------------------- |
 | **Simple Sets**         | `basics.py`                     |
-| **Big Data (>50 sets)** | `clustering.py`                 |
+| **Structure of many sets** | `clustering.py`              |
 | **Time Windows**        | `case_temporal_events.py`       |
 | **Space / Regions**     | `spatial.py`                    |
 | **Business Rules**      | `case_customer_segmentation.py` |

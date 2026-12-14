@@ -1,6 +1,9 @@
 """
-Advanced usage of Eule demonstrating built-in clustering capabilities for large numbers of sets.
-This utilizes the internal graph-based clustering (Leiden algorithm implementation) to handle complex set relationships.
+Advanced usage of Eule: clustering many sets to understand their structure.
+
+The Euler diagram itself is always exact and fast without clustering. Clustering
+(an internal Leiden implementation) adds analysis on top of it: which groups of
+sets belong together, which sets bridge groups, and each group's local diagram.
 """
 import random
 try:
@@ -28,9 +31,9 @@ def main():
     
     print(f"   Created {len(sets)} sets with random overlaps.")
     
-    # Initialize Euler with clustering
+    # Exact diagram plus clustering analysis
     # method can be 'leiden' (default), 'hierarchical', or 'spectral'
-    print("\n2. Computing Euler diagram with Leiden clustering...")
+    print("\n2. Computing the Euler diagram and clustering the sets (Leiden)...")
     try:
         e = Euler(sets, use_clustering=True, method='leiden', resolution=1.0)
     except Exception as err:
@@ -64,10 +67,11 @@ def main():
             if len(bridges) > 5:
                 print("  ...")
 
-    # Accessing specific cluster diagrams
-    # The Euler object manages sub-diagrams for each cluster
+    # Local diagram of each cluster: its regions ignoring sets outside the cluster.
+    # The exact diagram of all sets is e.esets (or e.as_dict()).
+    print(f"\nExact diagram: {len(e.esets)} regions.")
     if e.cluster_diagrams:
-        print(f"\nGenerated {len(e.cluster_diagrams)} sub-diagrams.")
+        print(f"Generated {len(e.cluster_diagrams)} local sub-diagrams.")
         first_cluster_id = list(e.cluster_diagrams.keys())[0]
         first_c_regions = e.cluster_diagrams[first_cluster_id]
         print(f"Cluster {first_cluster_id} has {len(first_c_regions)} regions.")

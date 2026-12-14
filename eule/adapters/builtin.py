@@ -74,6 +74,11 @@ class SetAdapter(SetLike[T]):
         """Construct from iterable."""
         return cls(iterable)
     
+    @classmethod
+    def _from_unique(cls, elements: Iterable[T]) -> 'SetAdapter[T]':
+        """Construct from elements known to be distinct (internal fast path)."""
+        return cls(elements)
+
     def to_native(self) -> PySet[T]:
         """Convert back to native Python set."""
         return self._data.copy()
@@ -151,6 +156,16 @@ class ListAdapter(SetLike[T]):
         """Construct from iterable."""
         return cls(iterable)
     
+    @classmethod
+    def _from_unique(cls, elements: PyList[T]) -> 'ListAdapter[T]':
+        """Wrap a list known to have no duplicates, skipping deduplication.
+
+        Internal fast path: the list is used as is, not copied.
+        """
+        adapter = cls()
+        adapter._data = elements
+        return adapter
+
     def to_native(self) -> PyList[T]:
         """Convert back to native Python list."""
         return self._data.copy()
