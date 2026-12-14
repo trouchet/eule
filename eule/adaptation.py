@@ -12,6 +12,8 @@ from .registry import get_registry
 
 __all__ = ['adapt_sets', 'unwrap_result']
 
+_BUILTIN_CONTAINERS = (list, tuple, set, frozenset)
+
 
 def adapt_sets(sets: SetsType) -> Dict[KeyType, SetLike]:
     """
@@ -56,12 +58,12 @@ def adapt_sets(sets: SetsType) -> Dict[KeyType, SetLike]:
     if isinstance(sets, list):
         sets = {i: set_val for i, set_val in enumerate(sets)}
     
-    # Deep copy to avoid modifying original
-    sets_copy = deepcopy(sets)
-    
-    # Adapt each set value
+    # Adapt each set value. Built-in containers need no deep copy: their adapters
+    # build new containers. Anything else is deep-copied so the input is untouched.
     adapted = {}
-    for key, value in sets_copy.items():
+    for key, value in sets.items():
+        if type(value) not in _BUILTIN_CONTAINERS:
+            value = deepcopy(value)
         try:
             adapted[key] = registry.adapt(value)
         except TypeError as e:

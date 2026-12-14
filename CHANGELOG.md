@@ -2,6 +2,27 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Clustering no longer changes the diagram.** `euler()` and `Euler` enabled clustering
+  automatically above 30 sets and built the diagram cluster by cluster, so elements shared
+  by sets in different clusters were duplicated and cross-cluster regions were missing. The
+  diagram (`esets`, `euler()`, `ClusteredEuler.as_euler_dict(flatten=True)`, `to_euler()`)
+  is now always exact. Clustering is opt-in (`use_clustering=True`) and analysis only:
+  `clustering`, `metrics`, bridge sets and per-cluster local diagrams.
+- A single non-empty set among empty ones got the value of the first (empty) set.
+
+### Changed
+- **Much faster for discrete sets** (lists, tuples, sets): regions are computed in one pass
+  by grouping elements on the exact keys of the sets containing them, O(total memberships)
+  instead of exploring set combinations. 50 sets: 2.3 s → 15 ms; 500 sets: 245 ms.
+  Output is unchanged: same regions, value types and element order.
+- Continuous sets (intervals, geometries, custom SetLike) are split into connected
+  components of the overlap graph, computed independently (in parallel with
+  `Euler(..., parallel=True)`) — exact, since components share nothing.
+- No redundant deep copies of built-in containers in `adapt_sets` and `Euler`.
+
 ## [1.5.0] - 2026-02-06
 
 ### Added

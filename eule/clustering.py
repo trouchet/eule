@@ -47,12 +47,12 @@ class SetOverlapGraph:
         n = self.n
         overlap = np.zeros((n, n))
         
-        for i, key_i in enumerate(self.set_keys):
-            set_i = set(self.sets[key_i])
+        as_sets = [set(self.sets[key]) for key in self.set_keys]
+        for i in range(n):
+            set_i = as_sets[i]
             for j in range(i, n):
-                key_j = self.set_keys[j]
-                set_j = set(self.sets[key_j])
-                
+                set_j = as_sets[j]
+
                 if i == j:
                     overlap[i, j] = 1.0
                 else:
@@ -77,8 +77,10 @@ class SetOverlapGraph:
     
     def get_overlap(self, key_i: str, key_j: str) -> float:
         """Get overlap between two sets by key"""
-        i = self.set_keys.index(key_i)
-        j = self.set_keys.index(key_j)
+        if not hasattr(self, '_key_index'):
+            self._key_index = {key: index for index, key in enumerate(self.set_keys)}
+        i = self._key_index[key_i]
+        j = self._key_index[key_j]
         return self.overlap_matrix[i, j]
 
 
@@ -454,9 +456,13 @@ def rebalance_clusters(sets: Dict, clustering: Dict[str, int],
 class ClusteredEuler:
     """
     Clustered Euler diagram with full integration.
-    
-    This class combines graph-based clustering with Euler diagram construction
-    to enable divide-and-conquer computation and improved visualization.
+
+    Combines graph-based clustering with Euler diagram construction for analysis
+    and visualization. Each cluster gets its *local* diagram (cluster_diagrams,
+    and global_euler keyed by (cluster_id, region)): regions computed ignoring the
+    sets outside the cluster. Local diagrams are not the Euler diagram of the
+    whole input when clusters share elements; as_euler_dict(flatten=True) and
+    to_euler() return the exact global diagram.
     """
     
     def __init__(self, sets: SetsType, method: str = 'leiden', 
@@ -606,12 +612,11 @@ class ClusteredEuler:
     
     def _merge_diagrams(self):
         """
-        Merge cluster diagrams into a global Euler representation
-        
-        Strategy:
-        1. Each cluster diagram provides local Euler regions
-        2. Prefix region keys with cluster ID to avoid collisions
-        3. Bridge elements are tracked for cross-cluster visualization
+        Collect the local cluster diagrams, keyed by (cluster_id, region keys)
+
+        A local region is not a global one when the cluster shares elements with
+        other clusters (bridge elements); use as_euler_dict(flatten=True) for the
+        exact Euler diagram of all sets.
         """
         self.global_euler = {}
         
@@ -632,33 +637,28 @@ class ClusteredEuler:
     def as_euler_dict(self, flatten: bool = False) -> Dict:
         """
         Get Euler diagram in standard format
-        
+
         Args:
-            flatten: If True, merge cluster prefixes and return flat dict.
-                    If False, return with cluster prefixes (default).
+            flatten: If True, return the exact Euler diagram of all sets, keyed by
+                    region (same as euler(sets)). If False (default), return the
+                    local cluster diagrams keyed by (cluster_id, region keys).
         """
         if flatten:
-            # Attempt to merge: if keys collide, keep separate
-            flat = {}
-            for (cluster_id, key_tuple), elements in self.global_euler.items():
-                if key_tuple not in flat:
-                    flat[key_tuple] = elements
-                else:
-                    # Collision - keep cluster prefix
-                    flat[(cluster_id, key_tuple)] = elements
-            return flat
-        else:
-            return self.global_euler
+            return euler(self.sets)
+        return self.global_euler
     
     def to_euler(self, flatten: bool = True):
         """
         Convert to standard Euler object (from your euler module)
-        
+
         Args:
-            flatten: If True, attempt to create flat Euler dict
+            flatten: If True, the Euler object of the original sets (exact
+                    diagram). If False, an Euler object built over the local
+                    cluster regions, keyed by (cluster_id, region keys).
         """
-        euler_dict = self.as_euler_dict(flatten=flatten)
-        return Euler(euler_dict)
+        if flatten:
+            return Euler(self.sets)
+        return Euler(self.as_euler_dict(flatten=False))
     
     def get_bridge_sets(self) -> Dict[str, List[int]]:
         """
@@ -907,7 +907,7 @@ def example_usage():  # pragma: no cover
             print(f"  {key}: {elems}")
     
     # Get global merged diagram
-    print("\n3. Global merged Euler diagram:")
+    print("\n3. Local cluster diagrams, keyed by (cluster, region):")
     global_diagram = ce.as_euler_dict(flatten=False)
     for key, elems in sorted(global_diagram.items(), key=str):
         print(f"  {key}: {elems}")
@@ -921,7 +921,7 @@ def example_usage():  # pragma: no cover
         print(f"Cluster {cluster_id} score: {metric.score()}")
     
     # Try flattened version
-    print("\n4. Flattened Euler diagram (cluster prefixes removed where possible):")
+    print("\n4. Exact Euler diagram of all sets:")
     flat = ce.as_euler_dict(flatten=True)
     for key, elems in sorted(flat.items(), key=str):
         print(f"  {key}: {elems}")
